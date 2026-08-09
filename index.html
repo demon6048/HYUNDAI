@@ -1,0 +1,809 @@
+import React, { useState, useEffect, createContext, useContext } from 'react';
+import { 
+  TrendingUp, Users, Activity, Calendar, Trophy, 
+  UserPlus, Trash2, PhoneCall, Car, Save, CheckCircle, AlertCircle, 
+  ChevronLeft, ChevronRight, User, RefreshCw, Loader2, MapPin, 
+  CheckSquare, MessageCircle, Edit2, Smartphone
+} from 'lucide-react';
+import {
+  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer
+} from 'recharts';
+
+const ContextoApp = createContext();
+
+// Tipos de actividades por defecto (se mapean con iconos)
+const ICONOS_ACTIVIDAD = {
+  'T-1': { icon: PhoneCall, color: 'text-blue-500', bg: 'bg-blue-100', border: 'border-blue-200' },
+  'T-2': { icon: Calendar, color: 'text-indigo-500', bg: 'bg-indigo-100', border: 'border-indigo-200' },
+  'T-3': { icon: Car, color: 'text-emerald-500', bg: 'bg-emerald-100', border: 'border-emerald-200' },
+  'T-4': { icon: Save, color: 'text-amber-500', bg: 'bg-amber-100', border: 'border-amber-200' }
+};
+
+// REEMPLAZA ESTA URL CON LA NUEVA QUE TE DE GOOGLE APPS SCRIPT AL IMPLEMENTAR
+const URL_GOOGLE_SCRIPT = 'https://script.google.com/macros/s/AKfycbw7KmnLpfDEedpRoY-yer1eXKSjvxheMgiN6ZbhXPzkdG7paRIq8I-qVR30vUqfThm_ww/exec';
+
+const ProveedorApp = ({ children }) => {
+  const [vendedores, setVendedores] = useState([]);
+  const [actividades, setActividades] = useState([]);
+  const [sedes, setSedes] = useState([]);
+  const [tiposActividad, setTiposActividad] = useState([]);
+  
+  const [alerta, setAlerta] = useState(null);
+  const [sincronizando, setSincronizando] = useState(false);
+  const [cargaInicial, setCargaInicial] = useState(true);
+
+  const enviarWhatsApp = (vendedor, tipoActividad, fechaIso) => {
+    if (!vendedor || !tipoActividad) return;
+    const fecha = new Date(fechaIso).toLocaleString('es-PE', { dateStyle: 'long', timeStyle: 'short' });
+    const mensaje = `¡Hola ${vendedor.nombre}! Tienes una nueva tarea asignada en el CRM:\n\n📌 *${tipoActividad.nombre_actividad}*\n📅 *Fecha:* ${fecha}\n\nPor favor, revisa tu agenda.`;
+    
+    // Formatear número (añadir prefijo 51 de Perú si no lo tiene)
+    let numero = vendedor.telefono ? vendedor.telefono.replace(/\D/g, '') : '';
+    if (numero && !numero.startsWith('51')) numero = `51${numero}`;
+    
+    const url = numero 
+      ? `https://wa.me/${numero}?text=${encodeURIComponent(mensaje)}` 
+      : `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
+      
+    window.open(url, '_blank');
+  };
+
+  const mostrarAlerta = (mensaje, tipo = 'exito') => {
+    setAlerta({ mensaje, tipo });
+    setTimeout(() => setAlerta(null), 3000);
+  };
+
+  const cargarDesdeSheets = async (silencioso = false) => {
+    if (!silencioso) setSincronizando(true);
+    try {
+      const respuesta = await fetch(`${URL_GOOGLE_SCRIPT}?accion=LEER`);
+      const datos = await respuesta.json();
+      
+      if (datos.vendedores) setVendedores(datos.vendedores);
+      if (datos.actividades) setActividades(datos.actividades);
+      if (datos.sedes) setSedes(datos.sedes);
+      if (datos.tipos_actividad) setTiposActividad(datos.tipos_actividad);
+      
+      if (!silencioso) mostrarAlerta('Datos sincronizados con Excel');
+    } catch (error) {
+      console.error("Error conectando a Sheets:", error);
+      if (!silencioso) mostrarAlerta('Error de conexión a Excel', 'advertencia');
+    } finally {
+      if (!silencioso) setSincronizando(false);
+      setCargaInicial(false); 
+    }
+  };
+
+  // Carga inicial y auto-recarga cada 15 segundos
+  useEffect(() => {
+    cargarDesdeSheets();
+    const intervalo = setInterval(() => { cargarDesdeSheets(true); }, 15000);
+    return () => clearInterval(intervalo);
+  }, []);
+
+  const agregarVendedor = async (nombre, sede, telefono) => {
+    const nuevoVendedor = { id: `V-${Date.now()}`, nombre, sede, puntaje: 0, telefono };
+    setVendedores([...vendedores, nuevoVendedor]);
+    try {
+      await fetch(URL_GOOGLE_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'CREAR_VENDEDOR', datos: nuevoVendedor })
+      });
+    } catch (e) { mostrarAlerta('Error al guardar en la nube', 'advertencia'); }
+  };
+
+  const eliminarVendedor = async (id) => {
+    setVendedores(vendedores.filter(v => v.id !== id));
+    try {
+      await fetch(URL_GOOGLE_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'ELIMINAR_VENDEDOR', id })
+      });
+    } catch (e) { console.error(e); }
+  };
+
+  const agregarActividad = async (id_vendedor, id_tipo, fecha) => {
+    const tipo = tiposActividad.find(t => t.id === id_tipo);
+    if (!tipo) return;
+
+    // Actualizar puntaje del vendedor localmente
+    setVendedores(vendedores.map(v => 
+      v.id === id_vendedor ? { ...v, puntaje: Number(v.puntaje) + Number(tipo.puntos_base) } : v
+    ));
+
+    const nuevaActividad = {
+      id: `A-${Date.now()}`, id_vendedor, id_tipo, 
+      fecha: fecha || new Date().toISOString(), puntos: tipo.puntos_base
+    };
+    
+    setActividades([...actividades, nuevaActividad]);
+    
+    try {
+      await fetch(URL_GOOGLE_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'CREAR_ACTIVIDAD', datos: nuevaActividad })
+      });
+      mostrarAlerta('Tarea asignada con éxito');
+    } catch (e) { console.error(e); }
+  };
+  
+  const editarActividad = async (id_actividad, id_vendedor, id_tipo, fecha) => {
+    const tipo = tiposActividad.find(t => t.id === id_tipo);
+    const actividadAnterior = actividades.find(a => a.id === id_actividad);
+    if (!tipo || !actividadAnterior) return;
+
+    // Actualizamos localmente
+    const datosActualizados = {
+        id: id_actividad, id_vendedor, id_tipo, fecha, puntos: tipo.puntos_base
+    };
+
+    setActividades(actividades.map(a => a.id === id_actividad ? datosActualizados : a));
+    mostrarAlerta('Tarea actualizada correctamente');
+
+    try {
+      await fetch(URL_GOOGLE_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'EDITAR_ACTIVIDAD', id: id_actividad, datos: datosActualizados })
+      });
+    } catch (e) { console.error(e); }
+  };
+
+  const eliminarActividad = async (id) => {
+    const act = actividades.find(a => a.id === id);
+    if(act) {
+        setVendedores(vendedores.map(v => 
+          v.id === act.id_vendedor ? { ...v, puntaje: Number(v.puntaje) - Number(act.puntos) } : v
+        ));
+    }
+    setActividades(actividades.filter(a => a.id !== id));
+    try {
+      await fetch(URL_GOOGLE_SCRIPT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ accion: 'ELIMINAR_ACTIVIDAD', id })
+      });
+    } catch (e) { console.error(e); }
+  };
+
+  return (
+    <ContextoApp.Provider value={{
+      vendedores, actividades, sedes, tiposActividad, agregarVendedor, eliminarVendedor, 
+      agregarActividad, editarActividad, eliminarActividad, enviarWhatsApp, alerta, cargarDesdeSheets, sincronizando, cargaInicial
+    }}>
+      {children}
+      {alerta && (
+        <div className={`fixed bottom-4 right-4 p-4 rounded-xl shadow-xl text-white font-medium flex items-center gap-3 z-50 animate-in slide-in-from-bottom-5 ${
+          alerta.tipo === 'advertencia' ? 'bg-amber-500' : 'bg-slate-800'
+        }`}>
+          {alerta.tipo === 'advertencia' ? <AlertCircle size={20} /> : <CheckCircle size={20} className="text-emerald-400" />}
+          {alerta.mensaje}
+        </div>
+      )}
+    </ContextoApp.Provider>
+  );
+};
+
+const PanelResumen = () => {
+  const { vendedores, sedes, cargaInicial } = useContext(ContextoApp);
+
+  const mejoresVendedores = [...vendedores].sort((a, b) => Number(b.puntaje) - Number(a.puntaje)).slice(0, 3);
+  
+  const datosPorSede = sedes.map(sedeObj => {
+    const totalPuntos = vendedores.filter(v => v.sede === sedeObj.nombre_sede).reduce((suma, v) => suma + Number(v.puntaje), 0);
+    return { nombre: sedeObj.nombre_sede.replace('Sede ', ''), Puntos: totalPuntos };
+  });
+
+  if (cargaInicial) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] space-y-4">
+        <Loader2 size={48} className="animate-spin text-blue-600" />
+        <p className="text-slate-500 font-medium text-lg">Conectando con Google Sheets...</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-500">
+      <div>
+        <h2 className="text-3xl font-bold text-slate-800">Resumen Ejecutivo</h2>
+        <p className="text-slate-500 mt-1">Rendimiento en tiempo real de tu equipo comercial.</p>
+      </div>
+      
+      {/* Top Vendedores */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {mejoresVendedores.map((vendedor, idx) => (
+          <div key={vendedor.id} className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-6 flex items-center gap-5 relative overflow-hidden group hover:shadow-md transition-shadow">
+            <div className={`absolute top-0 left-0 w-2 h-full ${
+              idx === 0 ? 'bg-amber-400' : idx === 1 ? 'bg-slate-400' : 'bg-orange-400'
+            }`}></div>
+            
+            {idx === 0 && <div className="absolute -top-4 -right-4 w-20 h-20 bg-amber-50 rounded-full flex items-center justify-center opacity-50"><Trophy size={40} className="text-amber-400 mt-4 mr-4"/></div>}
+            
+            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center font-black text-2xl z-10 ${
+              idx === 0 ? 'bg-amber-100 text-amber-600' : 
+              idx === 1 ? 'bg-slate-100 text-slate-600' : 'bg-orange-100 text-orange-600'
+            }`}>
+              #{idx + 1}
+            </div>
+            <div className="z-10">
+              <p className="font-bold text-slate-800 text-lg leading-tight">{vendedor.nombre}</p>
+              <div className="flex items-center gap-1 text-xs text-slate-500 mt-1">
+                <MapPin size={12} /> {vendedor.sede}
+              </div>
+              <div className="mt-2 inline-flex items-center gap-1 bg-slate-50 px-2.5 py-1 rounded-md border border-slate-100">
+                <TrendingUp size={14} className="text-emerald-500" />
+                <span className="text-slate-700 font-bold">{vendedor.puntaje} pts</span>
+              </div>
+            </div>
+          </div>
+        ))}
+        {mejoresVendedores.length === 0 && (
+           <div className="col-span-3 bg-white rounded-2xl shadow-sm border border-dashed border-slate-300 p-12 text-center text-slate-500">
+             <div className="w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center mx-auto mb-4">
+                <Users size={30} className="text-slate-400" />
+             </div>
+             <p className="text-lg font-medium">No hay vendedores registrados</p>
+           </div>
+        )}
+      </div>
+
+      {/* Gráfico */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-6">
+        <h3 className="text-lg font-bold text-slate-800 mb-6 flex items-center gap-2">
+          <Activity className="text-blue-600" size={20} /> Puntos Globales por Sede
+        </h3>
+        <div className="h-72">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={datosPorSede} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
+              <XAxis dataKey="nombre" axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} dy={10} />
+              <YAxis axisLine={false} tickLine={false} tick={{fill: '#64748B', fontSize: 12}} />
+              <Tooltip 
+                cursor={{fill: '#F1F5F9'}} 
+                contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
+              />
+              <Bar dataKey="Puntos" fill="#2563EB" radius={[6, 6, 0, 0]} maxBarSize={60} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const Equipo = () => {
+  const { vendedores, sedes, agregarVendedor, eliminarVendedor, cargaInicial } = useContext(ContextoApp);
+  const [nombre, setNombre] = useState('');
+  const [sedeSeleccionada, setSedeSeleccionada] = useState('');
+  const [telefono, setTelefono] = useState('');
+
+  // Auto-seleccionar la primera sede si existe
+  useEffect(() => {
+    if (sedes.length > 0 && !sedeSeleccionada) setSedeSeleccionada(sedes[0].nombre_sede);
+  }, [sedes]);
+
+  const manejarEnvio = (e) => {
+    e.preventDefault();
+    if (!nombre.trim() || !sedeSeleccionada) return;
+    agregarVendedor(nombre, sedeSeleccionada, telefono);
+    setNombre('');
+    setTelefono('');
+  };
+
+  if (cargaInicial) return <div className="flex justify-center py-20"><Loader2 className="animate-spin text-blue-600" size={40} /></div>;
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-500">
+      <div>
+        <h2 className="text-3xl font-bold text-slate-800">Gestión de Equipo</h2>
+        <p className="text-slate-500 mt-1">Administra los asesores comerciales de todas las sedes.</p>
+      </div>
+      
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 p-6">
+        <form onSubmit={manejarEnvio} className="flex flex-col md:flex-row gap-5 items-end">
+          <div className="flex-1 w-full">
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Nombre del Asesor</label>
+            <input 
+              type="text" value={nombre} onChange={(e) => setNombre(e.target.value)}
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 outline-none transition-all"
+              placeholder="Ej. Juan Pérez"
+            />
+          </div>
+          <div className="flex-1 w-full">
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Teléfono (WhatsApp)</label>
+            <input 
+              type="text" value={telefono} onChange={(e) => setTelefono(e.target.value)}
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 outline-none transition-all"
+              placeholder="Ej. 999 888 777"
+            />
+          </div>
+          <div className="flex-1 w-full">
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Asignación de Sede</label>
+            <select 
+              value={sedeSeleccionada} onChange={(e) => setSedeSeleccionada(e.target.value)}
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 outline-none"
+            >
+              {sedes.map(s => <option key={s.id} value={s.nombre_sede}>{s.nombre_sede}</option>)}
+            </select>
+          </div>
+          <button type="submit" className="w-full md:w-auto bg-slate-800 hover:bg-slate-900 text-white px-8 py-2.5 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 shadow-sm">
+            <UserPlus size={18} /> Registrar Asesor
+          </button>
+        </form>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[600px]">
+            <thead>
+              <tr className="bg-slate-50/80 border-b border-slate-200">
+                <th className="px-6 py-4 font-semibold text-slate-600 text-sm">Asesor Comercial</th>
+                <th className="px-6 py-4 font-semibold text-slate-600 text-sm">Contacto</th>
+                <th className="px-6 py-4 font-semibold text-slate-600 text-sm">Sede Asignada</th>
+                <th className="px-6 py-4 font-semibold text-slate-600 text-sm">Puntaje Total</th>
+                <th className="px-6 py-4 font-semibold text-slate-600 text-sm w-20 text-center">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              {vendedores.length === 0 ? (
+                <tr><td colSpan="4" className="p-12 text-center text-slate-400">Sin registros disponibles.</td></tr>
+              ) : (
+                vendedores.map(vendedor => (
+                  <tr key={vendedor.id} className="border-b last:border-0 border-slate-100 hover:bg-slate-50/50 transition-colors group">
+                    <td className="px-6 py-4 font-semibold text-slate-800">{vendedor.nombre}</td>
+                    <td className="px-6 py-4 text-slate-500 text-sm flex items-center gap-2">
+                        {vendedor.telefono ? <><Smartphone size={14} className="text-slate-400"/> {vendedor.telefono}</> : <span className="text-slate-300 italic">No registrado</span>}
+                    </td>
+                    <td className="px-6 py-4 text-slate-600 flex items-center gap-2">
+                       <div className="w-2 h-2 rounded-full bg-blue-500"></div> {vendedor.sede}
+                    </td>
+                    <td className="px-6 py-4">
+                        <span className="bg-blue-50 text-blue-700 px-3 py-1 rounded-full font-bold text-sm">
+                            {vendedor.puntaje} pts
+                        </span>
+                    </td>
+                    <td className="px-6 py-4 text-center">
+                      <button 
+                        onClick={() => eliminarVendedor(vendedor.id)}
+                        className="text-slate-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-2 rounded-lg hover:bg-red-50"
+                        title="Eliminar"
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const RegistroActividades = () => {
+  const { vendedores, actividades, tiposActividad, agregarActividad, editarActividad, eliminarActividad, enviarWhatsApp, cargaInicial } = useContext(ContextoApp);
+  const [vendedorSel, setVendedorSel] = useState('');
+  const [tipoSel, setTipoSel] = useState('');
+  const [fecha, setFecha] = useState('');
+  const [modoEdicion, setModoEdicion] = useState(null);
+
+  useEffect(() => {
+    if (tiposActividad.length > 0 && !tipoSel && !modoEdicion) setTipoSel(tiposActividad[0].id);
+  }, [tiposActividad, modoEdicion]);
+
+  const manejarEnvio = (e) => {
+    e.preventDefault();
+    if (!vendedorSel) return;
+    
+    if (modoEdicion) {
+        editarActividad(modoEdicion, vendedorSel, tipoSel, fecha);
+        setModoEdicion(null);
+    } else {
+        agregarActividad(vendedorSel, tipoSel, fecha);
+    }
+    
+    setVendedorSel(''); 
+    setFecha('');
+  };
+
+  const iniciarEdicion = (act) => {
+      setModoEdicion(act.id);
+      setVendedorSel(act.id_vendedor);
+      setTipoSel(act.id_tipo);
+      // Ajustar fecha para el input datetime-local
+      const f = new Date(act.fecha);
+      const fechaLocal = new Date(f.getTime() - f.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+      setFecha(fechaLocal);
+  };
+
+  const cancelarEdicion = () => {
+      setModoEdicion(null);
+      setVendedorSel('');
+      setFecha('');
+  };
+
+  if (cargaInicial) return <div className="flex justify-center py-20"><Loader2 className="animate-spin text-blue-600" size={40} /></div>;
+
+  return (
+    <div className="space-y-8 animate-in fade-in duration-500">
+      <div>
+        <h2 className="text-3xl font-bold text-slate-800">Gestión de Tareas</h2>
+        <p className="text-slate-500 mt-1">Asigna nuevas tareas al equipo o registra acciones pasadas para sumar puntos.</p>
+      </div>
+      
+      <div className={`rounded-2xl shadow-sm border p-6 transition-colors ${modoEdicion ? 'bg-blue-50/50 border-blue-200' : 'bg-white border-slate-200/60'}`}>
+        <div className="flex items-center justify-between mb-5">
+            <h3 className="font-bold text-slate-800 flex items-center gap-2">
+                {modoEdicion ? <Edit2 size={18} className="text-blue-600"/> : <CheckSquare size={18} className="text-blue-600"/>}
+                {modoEdicion ? 'Editando Tarea Seleccionada' : 'Asignar Nueva Tarea'}
+            </h3>
+            {modoEdicion && (
+                <button onClick={cancelarEdicion} className="text-sm text-slate-500 hover:text-slate-700 font-medium">Cancelar edición</button>
+            )}
+        </div>
+        <form onSubmit={manejarEnvio} className="grid grid-cols-1 md:grid-cols-4 gap-5 items-end">
+          <div>
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Asesor Asignado</label>
+            <select 
+              value={vendedorSel} onChange={(e) => setVendedorSel(e.target.value)} required
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 outline-none"
+            >
+              <option value="" disabled>Selecciona asesor...</option>
+              {vendedores.map(v => <option key={v.id} value={v.id}>{v.nombre} ({v.sede})</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-semibold text-slate-700 mb-2">Fecha y Hora Programada</label>
+            <input 
+              type="datetime-local" value={fecha} onChange={(e) => setFecha(e.target.value)} required
+              className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600 outline-none text-sm"
+            />
+          </div>
+          <button type="submit" className={`px-6 py-2.5 rounded-xl font-medium transition-colors flex items-center justify-center gap-2 shadow-sm h-[46px] text-white ${modoEdicion ? 'bg-amber-500 hover:bg-amber-600 shadow-amber-200' : 'bg-blue-600 hover:bg-blue-700 shadow-blue-200'}`}>
+            <Save size={18} /> {modoEdicion ? 'Guardar Cambios' : 'Asignar Tarea'}
+          </button>
+        </form>
+      </div>
+
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200/60 overflow-hidden">
+         <div className="px-6 py-5 border-b border-slate-100 flex justify-between items-center bg-slate-50/50">
+             <h3 className="text-lg font-bold text-slate-800">Historial de Tareas</h3>
+             <span className="text-xs font-semibold bg-slate-200 text-slate-600 px-2 py-1 rounded-md">Últimas 15</span>
+         </div>
+         <div className="p-3 space-y-2">
+            {actividades.length === 0 ? (
+                <p className="p-8 text-center text-slate-400">El historial está vacío.</p>
+            ) : (
+                [...actividades].reverse().slice(0, 15).map(act => {
+                    const vendedor = vendedores.find(v => v.id === act.id_vendedor) || { nombre: 'Vendedor Eliminado' };
+                    const tipo = tiposActividad.find(t => t.id === act.id_tipo) || { nombre_actividad: 'Actividad', puntos_base: act.puntos };
+                    const estilosIcono = ICONOS_ACTIVIDAD[act.id_tipo] || { icon: Activity, color: 'text-slate-500', bg: 'bg-slate-100', border: 'border-slate-200' };
+                    const Icono = estilosIcono.icon;
+                    return (
+                        <div key={act.id} className={`flex items-center justify-between p-4 bg-white rounded-xl border border-transparent hover:border-slate-200 hover:shadow-sm transition-all group`}>
+                            <div className="flex items-center gap-4">
+                                <div className={`p-3 rounded-xl border ${estilosIcono.bg} ${estilosIcono.color} ${estilosIcono.border}`}>
+                                    <Icono size={20} strokeWidth={2.5} />
+                                </div>
+                                <div>
+                                    <p className="font-bold text-slate-800">{tipo.nombre_actividad}</p>
+                                    <div className="flex flex-wrap items-center gap-2 text-sm text-slate-500 mt-0.5">
+                                        <User size={12}/> <span className="font-medium text-slate-700">{vendedor.nombre}</span>
+                                        <span className="text-slate-300">•</span>
+                                        <span>{new Date(act.fecha).toLocaleString('es-PE', { dateStyle: 'long', timeStyle: 'short' })}</span>
+                                    </div>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2 ml-4">
+                                <button 
+                                  onClick={() => enviarWhatsApp(vendedor, tipo, act.fecha)}
+                                  className="text-emerald-500 hover:text-emerald-600 bg-emerald-50 hover:bg-emerald-100 transition-all p-2 rounded-lg flex items-center gap-2 font-semibold text-sm border border-emerald-100 mr-2"
+                                  title="Notificar por WhatsApp"
+                                >
+                                  <MessageCircle size={18} /> <span className="hidden md:inline">Avisar</span>
+                                </button>
+                                <button 
+                                  onClick={() => iniciarEdicion(act)}
+                                  className="text-slate-400 hover:text-amber-500 opacity-0 group-hover:opacity-100 transition-all p-2 rounded-lg hover:bg-amber-50"
+                                  title="Editar"
+                                >
+                                  <Edit2 size={18} />
+                                </button>
+                                <button 
+                                  onClick={() => eliminarActividad(act.id)}
+                                  className="text-slate-400 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-2 rounded-lg hover:bg-red-50"
+                                  title="Eliminar"
+                                >
+                                  <Trash2 size={18} />
+                                </button>
+                            </div>
+                        </div>
+                    )
+                })
+            )}
+         </div>
+      </div>
+    </div>
+  );
+};
+
+const VistaCalendario = () => {
+    const { actividades, vendedores, tiposActividad, enviarWhatsApp, cargaInicial } = useContext(ContextoApp);
+    const [fechaActual, setFechaActual] = useState(new Date());
+    const [fechaSeleccionada, setFechaSeleccionada] = useState(new Date());
+
+    const diasEnMes = new Date(fechaActual.getFullYear(), fechaActual.getMonth() + 1, 0).getDate();
+    const primerDiaMes = new Date(fechaActual.getFullYear(), fechaActual.getMonth(), 1).getDay();
+
+    const renderizarDias = () => {
+        const dias = [];
+        for (let i = 0; i < primerDiaMes; i++) {
+            dias.push(<div key={`vacio-${i}`} className="p-2 border-r border-b border-slate-100 bg-slate-50/30"></div>);
+        }
+        for (let i = 1; i <= diasEnMes; i++) {
+            const fecha = new Date(fechaActual.getFullYear(), fechaActual.getMonth(), i);
+            const esHoy = new Date().toDateString() === fecha.toDateString();
+            const esSeleccionado = fechaSeleccionada.toDateString() === fecha.toDateString();
+            
+            const actividadesDia = actividades.filter(a => new Date(a.fecha).toDateString() === fecha.toDateString());
+
+            dias.push(
+                <div 
+                    key={i} 
+                    onClick={() => setFechaSeleccionada(fecha)}
+                    className={`h-28 p-2 border-r border-b border-slate-100 cursor-pointer transition-all relative
+                        ${esSeleccionado ? 'bg-blue-50/50 shadow-inner' : 'hover:bg-slate-50'}
+                    `}
+                >
+                    <span className={`inline-flex items-center justify-center w-7 h-7 rounded-full text-sm font-semibold
+                        ${esHoy ? 'bg-blue-600 text-white' : esSeleccionado ? 'bg-blue-100 text-blue-700' : 'text-slate-700'}
+                    `}>
+                        {i}
+                    </span>
+                    <div className="absolute top-9 left-2 right-2 flex flex-col gap-1 overflow-hidden h-[60px]">
+                        {actividadesDia.slice(0,3).map((act, idx) => {
+                            const tipo = tiposActividad.find(t => t.id === act.id_tipo);
+                            const estilos = ICONOS_ACTIVIDAD[act.id_tipo] || { bg: 'bg-slate-100', color: 'text-slate-600' };
+                            return (
+                                <div key={idx} className={`text-[10px] truncate px-1.5 py-0.5 rounded ${estilos.bg} ${estilos.color} font-medium`}>
+                                    {tipo?.nombre_actividad || 'Actividad'}
+                                </div>
+                            )
+                        })}
+                        {actividadesDia.length > 3 && <div className="text-[10px] text-slate-400 font-medium pl-1">+{actividadesDia.length - 3} más</div>}
+                    </div>
+                </div>
+            );
+        }
+        return dias;
+    };
+
+    const mesSiguiente = () => setFechaActual(new Date(fechaActual.getFullYear(), fechaActual.getMonth() + 1, 1));
+    const mesAnterior = () => setFechaActual(new Date(fechaActual.getFullYear(), fechaActual.getMonth() - 1, 1));
+
+    const actividadesDelDia = actividades.filter(a => new Date(a.fecha).toDateString() === fechaSeleccionada.toDateString());
+
+    if (cargaInicial) return <div className="flex justify-center py-20"><Loader2 className="animate-spin text-blue-600" size={40} /></div>;
+
+    return (
+        <div className="space-y-8 animate-in fade-in duration-500 h-full flex flex-col">
+            <div>
+                <h2 className="text-3xl font-bold text-slate-800">Calendario</h2>
+                <p className="text-slate-500 mt-1">Visualiza las tareas agendadas y acciones pasadas.</p>
+            </div>
+            
+            <div className="flex flex-col lg:flex-row gap-6 flex-1">
+                <div className="flex-1 bg-white rounded-2xl shadow-sm border border-slate-200/60 p-6 overflow-hidden flex flex-col">
+                    <div className="flex justify-between items-center mb-6">
+                        <h3 className="text-2xl font-bold text-slate-800 capitalize flex items-center gap-2">
+                            <Calendar className="text-blue-600" size={24}/>
+                            {fechaActual.toLocaleString('es-PE', { month: 'long', year: 'numeric' })}
+                        </h3>
+                        <div className="flex gap-2">
+                            <button onClick={mesAnterior} className="p-2 bg-slate-50 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200"><ChevronLeft size={20}/></button>
+                            <button onClick={mesSiguiente} className="p-2 bg-slate-50 hover:bg-slate-100 rounded-lg transition-colors border border-slate-200"><ChevronRight size={20}/></button>
+                        </div>
+                    </div>
+                    
+                    <div className="flex-1 overflow-auto rounded-xl border-t border-l border-slate-100">
+                        <div className="grid grid-cols-7 min-w-[600px]">
+                            {['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'].map(d => 
+                                <div key={d} className="py-3 text-center text-sm font-bold text-slate-400 bg-slate-50 border-r border-b border-slate-100 uppercase tracking-wider">{d}</div>
+                            )}
+                            {renderizarDias()}
+                        </div>
+                    </div>
+                </div>
+
+                <div className="w-full lg:w-80 bg-slate-900 rounded-2xl shadow-lg border border-slate-800 p-6 flex flex-col min-h-[350px] text-slate-100">
+                    <h3 className="text-lg font-bold text-white mb-6 flex items-center justify-between">
+                        <span>Agenda del Día</span>
+                        <span className="text-sm font-medium bg-slate-800 px-3 py-1 rounded-full text-blue-400">
+                           {fechaSeleccionada.toLocaleDateString('es-PE', { day: 'numeric', month: 'short' })}
+                        </span>
+                    </h3>
+                    
+                    <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+                        {actividadesDelDia.length === 0 ? (
+                            <div className="text-center text-slate-500 mt-12 flex flex-col items-center">
+                                <Calendar size={40} className="mb-3 opacity-20" />
+                                <p>Día libre. No hay actividades.</p>
+                            </div>
+                        ) : (
+                            actividadesDelDia.map(act => {
+                                const tipo = tiposActividad.find(t => t.id === act.id_tipo);
+                                const vendedor = vendedores.find(v => v.id === act.id_vendedor);
+                                const estilos = ICONOS_ACTIVIDAD[act.id_tipo] || { icon: Activity, bg: 'bg-slate-700' };
+                                const Icono = estilos.icon;
+                                return (
+                                    <div key={act.id} className="p-4 rounded-xl bg-slate-800 border border-slate-700 flex flex-col gap-3 relative overflow-hidden">
+                                        <div className={`absolute left-0 top-0 w-1 h-full ${estilos.bg.replace('bg-', 'bg-').replace('100', '500')}`}></div>
+                                        <div className="flex items-center gap-3">
+                                            <div className="bg-slate-700 p-2 rounded-lg text-slate-300">
+                                                <Icono size={18} />
+                                            </div>
+                                            <div className="flex-1">
+                                                <span className="font-bold text-sm text-white block">{tipo?.nombre_actividad}</span>
+                                                <span className="text-xs text-slate-400">{vendedor?.nombre || 'Vendedor borrado'}</span>
+                                            </div>
+                                            <div className="flex flex-col gap-2 items-end">
+                                                <span className="text-xs font-black bg-slate-900 px-2 py-1 rounded text-slate-300">
+                                                    {new Date(act.fecha).toLocaleTimeString('es-PE', {hour: '2-digit', minute:'2-digit'})}
+                                                </span>
+                                                <button 
+                                                    onClick={() => enviarWhatsApp(vendedor, tipo, act.fecha)}
+                                                    className="text-emerald-400 hover:text-emerald-300 hover:bg-emerald-900/30 p-1.5 rounded-lg transition-colors"
+                                                    title="Avisar por WhatsApp"
+                                                >
+                                                    <MessageCircle size={16} />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+const LayoutPrincipal = () => {
+  const [pestañaActiva, setPestañaActiva] = useState('resumen');
+  const { sincronizando, cargarDesdeSheets, cargaInicial } = useContext(ContextoApp);
+
+  const menu = [
+    { id: 'resumen', label: 'Resumen', icon: TrendingUp },
+    { id: 'equipo', label: 'Asesores', icon: Users },
+    { id: 'actividades', label: 'Tareas', icon: CheckSquare },
+    { id: 'calendario', label: 'Agenda', icon: Calendar }
+  ];
+
+  return (
+    <div className="h-screen w-full bg-[#f8fafc] flex overflow-hidden font-sans">
+      
+      {/* Barra Lateral Corporativa */}
+      <aside className="w-72 bg-slate-900 flex-col hidden md:flex text-slate-300 shadow-2xl z-20">
+        <div className="h-20 flex items-center px-8 border-b border-slate-800">
+          <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center mr-4 shadow-lg shadow-blue-900/50">
+            <TrendingUp className="text-white" size={24} />
+          </div>
+          <h1 className="text-2xl font-black text-white tracking-tight">CRM<span className="text-blue-500">Pro</span></h1>
+        </div>
+        
+        <div className="px-8 py-6">
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-4">Menú Principal</p>
+            <nav className="space-y-2">
+            {menu.map(item => {
+                const Icono = item.icon;
+                const estaActivo = pestañaActiva === item.id;
+                return (
+                <button
+                    key={item.id} onClick={() => setPestañaActiva(item.id)}
+                    className={`w-full flex items-center gap-4 px-4 py-3.5 rounded-xl transition-all duration-200 font-medium ${
+                    estaActivo 
+                        ? 'bg-blue-600 text-white shadow-md shadow-blue-900/20' 
+                        : 'hover:bg-slate-800 hover:text-white'
+                    }`}
+                >
+                    <Icono size={20} className={estaActivo ? 'text-white' : 'text-slate-400'} />
+                    {item.label}
+                </button>
+                )
+            })}
+            </nav>
+        </div>
+        
+        <div className="mt-auto p-6 border-t border-slate-800">
+          <div className="flex items-center gap-4 p-4 bg-slate-800/50 rounded-2xl border border-slate-700/50">
+            <div className="w-12 h-12 bg-slate-700 rounded-full flex items-center justify-center">
+              <User size={24} className="text-slate-300" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-white">Administrador</p>
+              <p className="text-xs text-blue-400 font-medium">Jefe de Ventas</p>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* Contenido Principal */}
+      <main className="flex-1 flex flex-col h-full overflow-hidden relative">
+        <header className="h-20 bg-white/80 backdrop-blur-md border-b border-slate-200 flex items-center justify-between px-8 shrink-0 z-10 sticky top-0">
+          <div className="md:hidden flex items-center gap-3">
+            <div className="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center shadow-md">
+              <TrendingUp className="text-white" size={24} />
+            </div>
+            <h1 className="text-xl font-black text-slate-800">CRM<span className="text-blue-600">Pro</span></h1>
+          </div>
+          
+          <div className="flex items-center gap-4 ml-auto">
+             <div className="flex items-center gap-2">
+                {cargaInicial ? (
+                  <span className="text-xs font-bold text-blue-600 flex items-center gap-2 bg-blue-50 px-4 py-2 rounded-full border border-blue-100">
+                    <Loader2 size={14} className="animate-spin" /> SINCRONIZANDO
+                  </span>
+                ) : (
+                  <span className="text-xs font-bold text-emerald-700 flex items-center gap-2 bg-emerald-50 px-4 py-2 rounded-full border border-emerald-100">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                    </span>
+                    EN LÍNEA
+                  </span>
+                )}
+             </div>
+             
+             <button 
+                onClick={() => cargarDesdeSheets(false)}
+                title="Forzar actualización"
+                className={`w-10 h-10 rounded-full flex items-center justify-center bg-white border border-slate-200 shadow-sm hover:bg-slate-50 hover:text-blue-600 transition-all ${sincronizando && !cargaInicial ? 'animate-spin text-blue-600 border-blue-200' : 'text-slate-500'}`}
+             >
+                 <RefreshCw size={18} />
+             </button>
+          </div>
+        </header>
+
+        {/* Área de Componentes */}
+        <div className="flex-1 overflow-auto p-6 md:p-10">
+          <div className="max-w-6xl mx-auto h-full">
+            {pestañaActiva === 'resumen' && <PanelResumen />}
+            {pestañaActiva === 'equipo' && <Equipo />}
+            {pestañaActiva === 'actividades' && <RegistroActividades />}
+            {pestañaActiva === 'calendario' && <VistaCalendario />}
+          </div>
+        </div>
+        
+        {/* Menú Móvil */}
+        <div className="md:hidden bg-white border-t border-slate-200 flex justify-around p-2 pb-safe shrink-0 shadow-[0_-4px_6px_-1px_rgb(0,0,0,0.05)]">
+           {menu.map(item => {
+            const Icono = item.icon;
+            const estaActivo = pestañaActiva === item.id;
+            return (
+              <button key={item.id} onClick={() => setPestañaActiva(item.id)} className={`flex flex-col items-center p-3 rounded-xl transition-colors ${estaActivo ? 'text-blue-600 bg-blue-50' : 'text-slate-400 hover:bg-slate-50'}`}>
+                <Icono size={24} />
+                <span className="text-[10px] mt-1.5 font-bold uppercase">{item.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </main>
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <ProveedorApp>
+      <LayoutPrincipal />
+    </ProveedorApp>
+  );
+}
